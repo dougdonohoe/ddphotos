@@ -21,22 +21,24 @@ set -euo pipefail
 # The rolling "latest" release rather than a dated autobuild tag. BtbN prunes autobuilds to
 # the last 14 dailies plus one snapshot per month for two years, so a dated tag 404s about two
 # weeks after it is set, which is exactly how this broke once already. "latest" is the only
-# URL BtbN guarantees stays live. The n9.0 assets under it track the 9.0 release branch, so we
-# pick up bugfixes without jumping a major version.
+# URL BtbN guarantees stays live.
 #
 # BtbN over the smaller johnvansickle builds because its assets are GitHub-hosted and it
 # publishes a SHA-256 sidecar; johnvansickle publishes MD5 only.
 FFMPEG_TAG="latest"
 FFMPEG_BASE="https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_TAG}"
 
+# The major version we track. The minor is not named here: BtbN publishes only the newest
+# two release branches under "latest" and drops the older one's assets when a new minor
+# ships, so a hardcoded n9.0 404'd the day 9.1 came out, in every image already published.
+# Instead we pick the newest 9.x listed in checksums.sha256 (below), which picks up minor
+# releases and bugfixes without jumping a major version. A new major is a deliberate edit.
+FFMPEG_MAJOR=9
+
 # GPL builds: the LGPL variants omit libx264, which is exactly what we need to encode H.264.
 case "$(uname -m)" in
-    x86_64|amd64)
-        FFMPEG_FILE="ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz"
-        ;;
-    aarch64|arm64)
-        FFMPEG_FILE="ffmpeg-n9.0-latest-linuxarm64-gpl-9.0.tar.xz"
-        ;;
+    x86_64|amd64)   FFMPEG_ARCH="linux64" ;;
+    aarch64|arm64)  FFMPEG_ARCH="linuxarm64" ;;
     *)
         echo "Error: no ffmpeg build published for architecture $(uname -m)." >&2
         echo "       Install ffmpeg yourself and set DDPHOTOS_FFMPEG_DIR to its directory." >&2
@@ -60,6 +62,25 @@ mkdir -p "$DEST"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# The assets under "latest" are rebuilt in place, so a hardcoded checksum would go stale the
+# same way a dated tag does. Verify against the sidecar BtbN publishes next to them instead:
+# that catches a truncated or corrupted download, though it no longer pins one exact build.
+# Fetched first because it is also the list we choose the asset from.
+curl -fsSL --retry 3 --retry-all-errors -o "$TMP/checksums.sha256" "$FFMPEG_BASE/checksums.sha256"
+
+# Asset names look like ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz. The anchored pattern skips
+# the -shared variants and master; sort -V orders 9.10 above 9.9.
+FFMPEG_FILE=$(awk '{ print $2 }' "$TMP/checksums.sha256" \
+    | grep -E "^ffmpeg-n${FFMPEG_MAJOR}\.[0-9]+-latest-${FFMPEG_ARCH}-gpl-${FFMPEG_MAJOR}\.[0-9]+\.tar\.xz$" \
+    | sort -V | tail -1 || true)
+if [ -z "$FFMPEG_FILE" ]; then
+    echo "Error: no ffmpeg ${FFMPEG_MAJOR}.x ${FFMPEG_ARCH} GPL build is listed in" >&2
+    echo "       $FFMPEG_BASE/checksums.sha256" >&2
+    echo "       Install ffmpeg yourself and set DDPHOTOS_FFMPEG_DIR to its directory." >&2
+    exit 1
+fi
+FFMPEG_SHA256=$(awk -v f="$FFMPEG_FILE" '$2 == f { print $1 }' "$TMP/checksums.sha256")
+
 echo "Installing ffmpeg for video support (one time, cached in the ddphotos-ffmpeg volume)."
 echo "  source: $FFMPEG_BASE/$FFMPEG_FILE"
 echo "  target: $DEST"
@@ -67,16 +88,7 @@ echo
 
 curl -fSL --retry 3 --retry-all-errors --progress-bar -o "$TMP/ffmpeg.tar.xz" "$FFMPEG_BASE/$FFMPEG_FILE"
 
-# The assets under "latest" are rebuilt in place, so a hardcoded checksum would go stale the
-# same way a dated tag does. Verify against the sidecar BtbN publishes next to them instead:
-# that catches a truncated or corrupted download, though it no longer pins one exact build.
 echo "Verifying checksum ..."
-curl -fsSL --retry 3 --retry-all-errors -o "$TMP/checksums.sha256" "$FFMPEG_BASE/checksums.sha256"
-FFMPEG_SHA256=$(awk -v f="$FFMPEG_FILE" '$2 == f { print $1 }' "$TMP/checksums.sha256")
-if [ -z "$FFMPEG_SHA256" ]; then
-    echo "Error: $FFMPEG_FILE is not listed in checksums.sha256. Refusing to install." >&2
-    exit 1
-fi
 echo "$FFMPEG_SHA256  $TMP/ffmpeg.tar.xz" | sha256sum -c - || {
     echo "Error: checksum mismatch. Refusing to install." >&2
     exit 1
