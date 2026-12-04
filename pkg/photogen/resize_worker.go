@@ -67,7 +67,7 @@ func (ap *AlbumProcessor) ResizePhotos() error {
 			}
 			// Tracked whether they need writing, so -clean keeps existing files.
 			ap.Config.TrackFile(vw.videoPath)
-			vw.needVideo = !upToDateFor(vw.videoPath, photo, "")
+			vw.needVideo = !ap.videoUpToDate(vw.videoPath, photo)
 			for _, size := range sizes {
 				p := ap.OutputPath(string(size), ap.photoOutputName(photo, ".webp"))
 				ap.Config.TrackFile(p)
@@ -200,6 +200,29 @@ func (ap *AlbumProcessor) runVideoWorkers(videos []videoWork, numWorkers int) er
 	return runPool(videos, max(numWorkers/2, 1), ap.processVideo)
 }
 
+// videoUpToDate reports whether a video's MP4 needs no transcode under the current
+// -max-video-mb cap. Either it was capped under this same cap, or it was made with the
+// defaults and fits under the cap anyway (always true with no cap). So adding a cap redoes
+// only the clips over it, and changing or dropping one redoes only the clips it capped.
+func (ap *AlbumProcessor) videoUpToDate(mp4 string, photo *Photo) bool {
+	if ap.Config.Force {
+		return false
+	}
+	cache := ap.Config.MetaCache
+	maxMB := ap.Config.MaxVideoMB
+	if maxMB > 0 && cache.OutputUpToDate(mp4, photo.AbsolutePath, VideoCapVariant(maxMB), photo.colorProfile()) {
+		return true
+	}
+	if !cache.OutputUpToDate(mp4, photo.AbsolutePath, "", photo.colorProfile()) {
+		return false
+	}
+	if maxMB <= 0 {
+		return true
+	}
+	info, err := os.Stat(mp4)
+	return err == nil && info.Size() <= int64(maxMB)*1024*1024
+}
+
 // posterVariant is the cache variant a video poster is stamped with: empty for the default
 // frame, so posters written before poster offsets existed stay up to date, and the
 // photogen.txt offset otherwise. It is the value as written rather than as clamped to the
@@ -221,18 +244,25 @@ func (ap *AlbumProcessor) processVideo(workerID int, item videoWork) error {
 				workerID, item.photoIndex, item.totalCount, item.videoPath)
 		}
 		start := time.Now()
+		opts := TranscodeOptions{MaxMB: ap.Config.MaxVideoMB}
+		if item.photo.PhotoMetadata != nil {
+			opts.Duration = item.photo.Duration
+		}
 		// Forced for the same reason as the photo resize: a stale MP4 still exists.
-		result, err := TranscodeVideo(source, item.videoPath, true, ap.Config.DryRun)
+		result, err := TranscodeVideo(source, item.videoPath, opts, true, ap.Config.DryRun)
 		if err != nil {
 			return fmt.Errorf("transcode %s: %w", source, err)
 		}
 		if result.Written {
-			ap.Config.MetaCache.RecordDerived(item.videoPath, source, "")
+			ap.Config.MetaCache.RecordDerived(item.videoPath, source, result.Variant)
 		}
 		ap.printDone("v", workerID, item.photoIndex, item.totalCount, result, start)
 
-		if warn := VideoOversizeWarning(item.videoPath); warn != "" {
-			ap.warnf("  WARN: %s\n", warn)
+		// Under a cap, TranscodeVideo has already failed any clip over it.
+		if ap.Config.MaxVideoMB == 0 {
+			if warn := VideoOversizeWarning(item.videoPath); warn != "" {
+				ap.warnf("  WARN: %s\n", warn)
+			}
 		}
 	}
 

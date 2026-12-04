@@ -157,7 +157,7 @@ func TestTranscodeVideo(t *testing.T) {
 
 	t.Run("produces a playable H.264 mp4", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, false, false)
+		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 		assert.True(t, res.Written)
 
@@ -172,7 +172,7 @@ func TestTranscodeVideo(t *testing.T) {
 		// comes out portrait with no rotation handling in our code. Pinned because a
 		// well-meaning "fix" that rotates explicitly would double-rotate it.
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		_, err := TranscodeVideo(filepath.Join("testdata", "portrait-rotated.mov"), out, false, false)
+		_, err := TranscodeVideo(filepath.Join("testdata", "portrait-rotated.mov"), out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 
 		meta, err := ReadVideoMetadata(out)
@@ -184,7 +184,7 @@ func TestTranscodeVideo(t *testing.T) {
 
 	t.Run("silent source does not fail the optional audio mapping", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		_, err := TranscodeVideo(filepath.Join("testdata", "silent.mp4"), out, false, false)
+		_, err := TranscodeVideo(filepath.Join("testdata", "silent.mp4"), out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 		assert.FileExists(t, out)
 	})
@@ -200,7 +200,7 @@ func TestTranscodeVideo(t *testing.T) {
 			"-c:v", "libx264", "-preset", "ultrafast", src))
 
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		_, err = TranscodeVideo(src, out, false, false)
+		_, err = TranscodeVideo(src, out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 
 		meta, err := ReadVideoMetadata(out)
@@ -211,21 +211,21 @@ func TestTranscodeVideo(t *testing.T) {
 
 	t.Run("skips an existing output unless forced", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		_, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, false, false)
+		_, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 
-		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, false, false)
+		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{}, false, false)
 		require.NoError(t, err)
 		assert.True(t, res.Skipped, "second run should skip")
 
-		res, err = TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, true, false)
+		res, err = TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{}, true, false)
 		require.NoError(t, err)
 		assert.True(t, res.Written, "force should rewrite")
 	})
 
 	t.Run("dry run writes nothing", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out.mp4")
-		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, false, true)
+		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{}, false, true)
 		require.NoError(t, err)
 		assert.True(t, res.DryRun)
 		assert.NoFileExists(t, out)
@@ -234,7 +234,7 @@ func TestTranscodeVideo(t *testing.T) {
 	t.Run("leaves no temp file behind on failure", func(t *testing.T) {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "out.mp4")
-		_, err := TranscodeVideo(filepath.Join("testdata", "does-not-exist.mov"), out, false, false)
+		_, err := TranscodeVideo(filepath.Join("testdata", "does-not-exist.mov"), out, TranscodeOptions{}, false, false)
 		require.Error(t, err)
 
 		entries, readErr := os.ReadDir(dir)
@@ -427,6 +427,137 @@ func TestVideoOversizeWarning(t *testing.T) {
 	warn := VideoOversizeWarning(big)
 	assert.Contains(t, warn, "big.mp4")
 	assert.Contains(t, warn, "Cloudflare")
+	assert.Contains(t, warn, "-max-video-mb 25", "with no cap, the warning names the fix")
 
 	assert.Empty(t, VideoOversizeWarning(filepath.Join(dir, "missing.mp4")))
+
+}
+
+func TestPlanCappedEncode(t *testing.T) {
+	const mib = 1024 * 1024
+	tests := []struct {
+		name     string
+		maxBytes int64
+		duration float64
+		wantDim  int
+		wantOK   bool
+	}{
+		// 25 MiB over a 30s clip leaves ~6.4 Mbps: no downscale needed.
+		{"short clip keeps full size", 25 * mib, 30, videoMaxDimension, true},
+		// ~2.1 Mbps: still above the top rung's floor.
+		{"90 seconds keeps full size", 25 * mib, 89, videoMaxDimension, true},
+		// ~1.1 Mbps.
+		{"three minutes steps down once", 25 * mib, 180, 960, true},
+		// 5:55, the length of a real clip that came out at 66 MB: ~440 kbps of video.
+		{"six minutes steps down twice", 25 * mib, 355, 720, true},
+		// ~200 kbps.
+		{"ten minutes takes the last rung", 25 * mib, 600, 480, true},
+		// ~45 kbps of video once audio is paid for: nothing is watchable.
+		{"an hour cannot fit", 25 * mib, 3600, 0, false},
+		{"unknown duration cannot be planned", 25 * mib, 0, 0, false},
+		{"no cap is no plan", 0, 30, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, ok := planCappedEncode(tt.maxBytes, tt.duration)
+			require.Equal(t, tt.wantOK, ok)
+			if !ok {
+				return
+			}
+			assert.Equal(t, tt.wantDim, plan.maxDimension)
+			// The guarantee the plan exists for: a VBV-bounded stream plus audio, worst
+			// case, still fits.
+			worstBytes := float64(plan.maxrateKbps+videoAudioKbps) * 1000 / 8 * (tt.duration + 1)
+			assert.LessOrEqual(t, worstBytes, float64(tt.maxBytes))
+		})
+	}
+}
+
+func TestVideoCapVariant(t *testing.T) {
+	assert.Empty(t, VideoCapVariant(0), "no cap is the default variant")
+	assert.Equal(t, "max-video-mb=25", VideoCapVariant(25))
+	assert.NotEqual(t, VideoCapVariant(20), VideoCapVariant(25), "changing the cap must redo capped clips")
+}
+
+// makeNoisyClip writes a clip that a CRF encode cannot shrink: full-frame noise changes
+// every pixel every frame, so 6 seconds of it comes out at several MB, over a 1 MB cap.
+func makeNoisyClip(t *testing.T) (path string, duration float64) {
+	t.Helper()
+	tools, err := ensureVideoTools()
+	require.NoError(t, err)
+	path = filepath.Join(t.TempDir(), "noisy.mp4")
+	require.NoError(t, runCommand(tools.ffmpeg, "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10:duration=6,noise=alls=80:allf=t",
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", path))
+	meta, err := ReadVideoMetadata(path)
+	require.NoError(t, err)
+	return path, meta.Duration
+}
+
+// assertNothingWritten checks that a failed transcode left nothing at out, temp file included,
+// so the next run does not take a half-made or oversized MP4 as done.
+func assertNothingWritten(t *testing.T, out string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(out))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "a failed transcode must leave nothing behind")
+}
+
+func TestTranscodeVideo_MaxMB(t *testing.T) {
+	requireVideoTools(t)
+	src, duration := makeNoisyClip(t)
+
+	t.Run("a clip over the cap is downscaled to fit", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "out.mp4")
+		res, err := TranscodeVideo(src, out, TranscodeOptions{MaxMB: 1, Duration: duration}, false, false)
+		require.NoError(t, err)
+		assert.Equal(t, VideoCapVariant(1), res.Variant)
+		assert.Contains(t, res.Message, "capped")
+
+		info, err := os.Stat(out)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, info.Size(), int64(1024*1024))
+
+		// ~1 Mbps of budget lands on the 960 rung.
+		meta, err := ReadVideoMetadata(out)
+		require.NoError(t, err)
+		assert.Equal(t, 960, meta.Width)
+		assert.Equal(t, 540, meta.Height)
+	})
+
+	t.Run("a clip under the cap is the default encode", func(t *testing.T) {
+		plain := filepath.Join(t.TempDir(), "plain.mp4")
+		_, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), plain, TranscodeOptions{}, false, false)
+		require.NoError(t, err)
+
+		out := filepath.Join(t.TempDir(), "out.mp4")
+		res, err := TranscodeVideo(filepath.Join("testdata", "landscape.mov"), out, TranscodeOptions{MaxMB: 25, Duration: 1}, false, false)
+		require.NoError(t, err)
+		assert.Empty(t, res.Variant, "a clip that fits is stamped as the default")
+		assert.NotContains(t, res.Message, "capped")
+
+		a, err := os.ReadFile(plain)
+		require.NoError(t, err)
+		b, err := os.ReadFile(out)
+		require.NoError(t, err)
+		assert.Equal(t, a, b, "a cap the clip fits under must not change its bytes")
+	})
+
+	t.Run("a clip too long to fit fails and writes nothing", func(t *testing.T) {
+		// A pretend hour-long duration gives a budget no rung can use.
+		out := filepath.Join(t.TempDir(), "out.mp4")
+		_, err := TranscodeVideo(src, out, TranscodeOptions{MaxMB: 1, Duration: 3600}, false, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "-max-video-mb 1")
+		assert.Contains(t, err.Error(), "trim")
+		assertNothingWritten(t, out)
+	})
+
+	t.Run("an unknown duration over the cap fails", func(t *testing.T) {
+		// No duration means no plan, and the default encode is over the cap.
+		out := filepath.Join(t.TempDir(), "out.mp4")
+		_, err := TranscodeVideo(src, out, TranscodeOptions{MaxMB: 1}, false, false)
+		require.Error(t, err)
+		assertNothingWritten(t, out)
+	})
 }

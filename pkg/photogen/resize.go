@@ -33,6 +33,7 @@ type ResizeResult struct {
 	Skipped bool   // true if file already existed
 	DryRun  bool   // true if this was a dry run
 	Message string // human-readable status message
+	Variant string // cache variant the output was written with ("" = defaults); see MetaCache.RecordDerived
 }
 
 // openImage handles the skip/dryrun/load/rotate steps common to all resize operations.

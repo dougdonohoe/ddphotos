@@ -91,6 +91,15 @@ func TestValidateSyncFlags(t *testing.T) {
 	})
 }
 
+func TestValidateMaxVideoMB(t *testing.T) {
+	t.Parallel()
+	assert.NoError(t, validateMaxVideoMB(0), "0 is the default: no cap")
+	assert.NoError(t, validateMaxVideoMB(25))
+	err := validateMaxVideoMB(-1)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "-max-video-mb")
+}
+
 func TestResolveCSSPath(t *testing.T) {
 	t.Parallel()
 

@@ -54,6 +54,7 @@ var (
 	index           = flag.Bool("index", false, "generate JSON index files (albums.json and per-album index.json)")
 	siteURL         = flag.String("site-url", "", "base URL for sitemap generation (overrides YAML site_url)")
 	numWorkers      = flag.Int("workers", 0, "number of concurrent resize workers (0 = auto: NumCPU/2, min 2)")
+	maxVideoMB      = flag.Int("max-video-mb", 0, "cap each transcoded video at this many MB, downscaling clips over it (0 = no cap; 25 suits Cloudflare Pages)")
 	albumFlag       = flag.String("album", "", "comma-separated list of album slugs to process (empty = all)")
 	siteID          = flag.String("site-id", "", "override settings.id from albums YAML")
 	passwords       = flag.String("passwords", "", "path to passwords file; overrides settings.passwords in albums YAML")
@@ -121,6 +122,15 @@ func validateSyncFlags(noSync, syncOnly bool) error {
 	return nil
 }
 
+// validateMaxVideoMB rejects a negative -max-video-mb. flag.Int already rejects anything
+// that is not a whole number; 0 is the default and means no cap.
+func validateMaxVideoMB(mb int) error {
+	if mb < 0 {
+		return fmt.Errorf("-max-video-mb must be a positive number of MB, or 0 for no cap (got %d)", mb)
+	}
+	return nil
+}
+
 // resolveCSSPath picks the custom CSS file to copy: the -css flag, else settings.css, else
 // none. -no-css drops settings.css, which is how a site whose albums.yaml sets one can still
 // be built without it. Combined with -css it would be asking for a file and for none, so that
@@ -182,6 +192,10 @@ func main() {
 	flag.Parse()
 	exit.HandleSignal()
 	if err := validateSyncFlags(*noSync, *syncOnly); err != nil {
+		fmt.Printf("ERROR: %s\n", err)
+		exit.ExitWithStatus(err)
+	}
+	if err := validateMaxVideoMB(*maxVideoMB); err != nil {
 		fmt.Printf("ERROR: %s\n", err)
 		exit.ExitWithStatus(err)
 	}
@@ -279,6 +293,7 @@ func main() {
 		CopyrightYear:    settings.CopyrightYear,
 		AllowCrawling:    settings.AllowCrawling,
 		NumWorkers:       *numWorkers,
+		MaxVideoMB:       *maxVideoMB,
 		Warn:             warn,
 		CustomCSS:        resolvedCSSPath,
 		DefaultTheme:     settings.DefaultTheme,

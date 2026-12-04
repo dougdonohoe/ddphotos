@@ -42,7 +42,88 @@ const (
 // videoSizeWarnBytes is the per-asset limit imposed by Cloudflare Pages. Exceeding it does
 // not fail the run (other targets have no such limit), but it is warned about because the
 // resulting deploy failure happens far away from here and gives no hint of the cause.
+// With -max-video-mb set there is no warning: a clip over the cap fails the run.
 const videoSizeWarnBytes = 25 * 1024 * 1024
+
+// Capped encodes (-max-video-mb). A clip whose default encode is over the cap is encoded
+// again with an x264 VBV ceiling (-maxrate/-bufsize) worked out from its duration, so the
+// file fits by construction rather than by retrying until it does.
+//
+// The bound: a VBV decoder starts with at most a buffer's worth of bits and then refills
+// at maxrate, so over T seconds the stream holds at most maxrate*T + bufsize. With bufsize
+// set to one second of maxrate, sizing maxrate to cap/(T+1) keeps the video under the cap.
+// videoCapHeadroom leaves room for the container and for AAC drifting above its nominal
+// bitrate, which the audio reservation does not cover.
+const (
+	videoCapHeadroom   = 0.97
+	videoAudioKbps     = 128 // videoAudioBitrate, as a number for the budget
+	videoMinCappedKbps = 100 // below this even the smallest rung is unwatchable: give up
+)
+
+// videoCapRungs is the downscale ladder for capped encodes, largest first. A rung is used
+// when the video bitrate budget reaches its floor; the last has none and takes the rest.
+// Starving a large frame of bits looks far worse than a smaller, clean one, so each floor
+// is about 0.05 bits per pixel for 16:9 at 30fps, the low end of what x264 makes watchable.
+var videoCapRungs = []struct {
+	maxDimension int
+	minKbps      int
+}{
+	{videoMaxDimension, 1400},
+	{960, 800},
+	{720, 400},
+	{480, 0},
+}
+
+// videoEncodePlan is the scaling and bitrate ceiling for one encode. MaxrateKbps of 0
+// means no ceiling: plain CRF, the default encode.
+type videoEncodePlan struct {
+	maxDimension int
+	maxrateKbps  int
+}
+
+var defaultVideoPlan = videoEncodePlan{maxDimension: videoMaxDimension}
+
+// planCappedEncode works out the rung and bitrate ceiling that keep a clip of duration
+// seconds under maxBytes. ok is false when it cannot: the duration is unknown, or the clip
+// is so long that the budget is below videoMinCappedKbps.
+func planCappedEncode(maxBytes int64, duration float64) (plan videoEncodePlan, ok bool) {
+	if maxBytes <= 0 || duration <= 0 {
+		return videoEncodePlan{}, false
+	}
+	totalKbps := float64(maxBytes) * 8 * videoCapHeadroom / (duration + 1) / 1000
+	videoKbps := int(totalKbps) - videoAudioKbps
+	if videoKbps < videoMinCappedKbps {
+		return videoEncodePlan{}, false
+	}
+	for _, r := range videoCapRungs {
+		if videoKbps >= r.minKbps {
+			return videoEncodePlan{maxDimension: r.maxDimension, maxrateKbps: videoKbps}, true
+		}
+	}
+	return videoEncodePlan{}, false // unreachable: the last rung has no floor
+}
+
+// VideoCapVariant is the cache variant of an MP4 encoded under a -max-video-mb cap of mb,
+// so changing or dropping the cap redoes it. A clip that fit without capping is stamped
+// with the default "" instead: its bytes are the same as with no cap at all.
+func VideoCapVariant(mb int) string {
+	if mb <= 0 {
+		return ""
+	}
+	return "max-video-mb=" + strconv.Itoa(mb)
+}
+
+// TranscodeOptions are the per-clip inputs to TranscodeVideo beyond its paths.
+type TranscodeOptions struct {
+	// MaxMB caps the output size in MiB (-max-video-mb). 0 means no cap.
+	MaxMB int
+	// Duration is the source's length in seconds, which a capped encode is planned from.
+	Duration float64
+}
+
+func (o TranscodeOptions) maxBytes() int64 {
+	return int64(o.MaxMB) * 1024 * 1024
+}
 
 // posterMaxOffset caps how far into a clip the poster frame is taken. Short clips use their
 // midpoint instead, so a 0.5s video does not try to seek past its own end.
@@ -324,7 +405,15 @@ func parseDuration(s string) float64 {
 // videoMaxDimension on its long edge. It mirrors ResizeImage's contract exactly (same
 // skip/dry-run/force semantics, same ResizeResult) so the resize worker pool treats
 // photos and videos identically.
-func TranscodeVideo(inputPath, outputPath string, force, dryRun bool) (*ResizeResult, error) {
+//
+// With opts.MaxMB set, a clip whose default encode comes out over the cap is encoded again
+// from the source under planCappedEncode's ceiling, downscaled if the budget calls for it,
+// and the result's Variant says so. A clip that fits is left exactly as the default encode
+// made it. Encoding twice costs only the clips that need it, and nothing can predict a CRF
+// encode's size without running it. A clip still over the cap, because it is too long to
+// fit at a watchable quality or its duration is unknown, is an error and writes nothing:
+// a cap is asked for because the deploy target refuses anything larger.
+func TranscodeVideo(inputPath, outputPath string, opts TranscodeOptions, force, dryRun bool) (*ResizeResult, error) {
 	if !force {
 		if _, err := os.Stat(outputPath); err == nil {
 			return &ResizeResult{Skipped: true, Message: fmt.Sprintf("exists: %s", outputPath)}, nil
@@ -348,6 +437,39 @@ func TranscodeVideo(inputPath, outputPath string, force, dryRun bool) (*ResizeRe
 	tmp := outputPath + ".tmp.mp4"
 	defer os.Remove(tmp)
 
+	if err := encodeVideo(tools, inputPath, tmp, defaultVideoPlan); err != nil {
+		return nil, fmt.Errorf("transcode %s: %w", inputPath, err)
+	}
+
+	variant, capNote := "", ""
+	if maxBytes := opts.maxBytes(); maxBytes > 0 && fileSize(tmp) > maxBytes {
+		if plan, ok := planCappedEncode(maxBytes, opts.Duration); ok {
+			if err := encodeVideo(tools, inputPath, tmp, plan); err != nil {
+				return nil, fmt.Errorf("transcode %s under -max-video-mb %d: %w", inputPath, opts.MaxMB, err)
+			}
+			variant = VideoCapVariant(opts.MaxMB)
+			capNote = fmt.Sprintf(", capped: %dpx at %d kbps", plan.maxDimension, plan.maxrateKbps)
+		}
+		if size := fileSize(tmp); size > maxBytes {
+			return nil, fmt.Errorf("%s does not fit under -max-video-mb %d (%.1f MB at best, %.0fs long): "+
+				"trim the clip, or raise or drop the cap", inputPath, opts.MaxMB,
+				float64(size)/(1024*1024), opts.Duration)
+		}
+	}
+
+	if err := os.Rename(tmp, outputPath); err != nil {
+		return nil, fmt.Errorf("finalize %s: %w", outputPath, err)
+	}
+
+	msg := fmt.Sprintf("wrote: %s (video%s)", outputPath, capNote)
+	if info, err := os.Stat(outputPath); err == nil {
+		msg = fmt.Sprintf("wrote: %s (video, %.1f MB%s)", outputPath, float64(info.Size())/(1024*1024), capNote)
+	}
+	return &ResizeResult{Written: true, Message: msg, Variant: variant}, nil
+}
+
+// encodeVideo runs one ffmpeg encode of inputPath to outputPath under plan.
+func encodeVideo(tools videoTools, inputPath, outputPath string, plan videoEncodePlan) error {
 	args := []string{
 		"-v", "error",
 		"-y",
@@ -356,11 +478,20 @@ func TranscodeVideo(inputPath, outputPath string, force, dryRun bool) (*ResizeRe
 		// comparing iw against ih here is already the displayed orientation. -2 keeps
 		// the other axis even, which yuv420p requires.
 		"-vf", fmt.Sprintf("scale='if(gt(iw,ih),min(%d,iw),-2)':'if(gt(iw,ih),-2,min(%d,ih))'",
-			videoMaxDimension, videoMaxDimension),
+			plan.maxDimension, plan.maxDimension),
 		"-c:v", "libx264",
 		"-profile:v", "high",
 		"-crf", videoCRF,
 		"-preset", videoPreset,
+	}
+	if plan.maxrateKbps > 0 {
+		// CRF still sets the quality wherever the ceiling leaves room, so easy stretches of
+		// a capped clip are not padded out to the ceiling. One second of buffer is what
+		// planCappedEncode's size bound assumes.
+		rate := strconv.Itoa(plan.maxrateKbps) + "k"
+		args = append(args, "-maxrate", rate, "-bufsize", rate)
+	}
+	args = append(args,
 		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
 		"-b:a", videoAudioBitrate,
@@ -372,32 +503,33 @@ func TranscodeVideo(inputPath, outputPath string, force, dryRun bool) (*ResizeRe
 		"-map", "0:a:0?",
 		"-map_metadata", "-1",
 		"-movflags", "+faststart",
-		tmp,
-	}
-	if err := runCommand(tools.ffmpeg, args...); err != nil {
-		return nil, fmt.Errorf("transcode %s: %w", inputPath, err)
-	}
-	if err := os.Rename(tmp, outputPath); err != nil {
-		return nil, fmt.Errorf("finalize %s: %w", outputPath, err)
-	}
+		outputPath,
+	)
+	return runCommand(tools.ffmpeg, args...)
+}
 
-	msg := fmt.Sprintf("wrote: %s (video)", outputPath)
-	if info, err := os.Stat(outputPath); err == nil {
-		msg = fmt.Sprintf("wrote: %s (video, %.1f MB)", outputPath, float64(info.Size())/(1024*1024))
+// fileSize returns the size of path, or 0 when it cannot be stat'd.
+func fileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
 	}
-	return &ResizeResult{Written: true, Message: msg}, nil
+	return info.Size()
 }
 
 // VideoOversizeWarning returns a warning string when the transcoded file exceeds the
-// Cloudflare Pages per-asset limit, or "" when it is within it.
+// Cloudflare Pages per-asset limit, or "" when it is within it. Only for runs with no
+// -max-video-mb: under a cap, an oversized clip fails TranscodeVideo instead.
 func VideoOversizeWarning(outputPath string) string {
-	info, err := os.Stat(outputPath)
-	if err != nil || info.Size() <= videoSizeWarnBytes {
+	size := fileSize(outputPath)
+	if size <= videoSizeWarnBytes {
 		return ""
 	}
+	limitMB := videoSizeWarnBytes / (1024 * 1024)
 	return fmt.Sprintf("%s is %.1f MB, over the %d MB Cloudflare Pages per-asset limit; "+
-		"it will deploy fine to S3, rsync and Surge but will be rejected by Cloudflare Pages",
-		filepath.Base(outputPath), float64(info.Size())/(1024*1024), videoSizeWarnBytes/(1024*1024))
+		"it will deploy fine to S3, rsync and Surge but will be rejected by Cloudflare Pages "+
+		"(-max-video-mb %d caps it)",
+		filepath.Base(outputPath), float64(size)/(1024*1024), limitMB, limitMB)
 }
 
 // ExtractPoster writes a single frame from the video to outputPath as a JPEG, for use as
