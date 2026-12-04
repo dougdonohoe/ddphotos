@@ -37,6 +37,7 @@ bin/photogen -resize -index -clean -doit  # developer mode
 | `-limit N`          | `0` (all)     | Limit photos per album (useful during development)                                                                                                   |
 | `-force`            | `false`       | Regenerate files even if they already exist; also re-reads photo metadata instead of using the [cache](#metadata-cache)                              |
 | `-workers N`        | `0` (auto)    | Concurrent resize workers (auto = NumCPU/2, min 2)                                                                                                   |
+| `-max-video-mb N`   | `0` (no cap)  | Cap each transcoded video at N MB, downscaling clips over it; `25` suits Cloudflare Pages (see [Size limits](#size-limits))                          |
 | `-album`            | `""` (all)    | Comma-separated album slugs to process                                                                                                               |
 | `-site-url`         | *(from YAML)* | Sitemap base URL override (overrides `settings.site_url`)                                                                                            |
 | `-site-id`          | *(from YAML)* | Override `settings.id`; useful for generating multiple output sites from one config                                                                  |
@@ -383,7 +384,28 @@ So treat "about a minute" as the planning figure and do not rely on it: water, f
 rain and fast pans all cost far more than a locked-off shot. photogen prints a warning
 naming any file that crosses the limit, because the resulting deploy failure otherwise
 happens far from its cause. The warning is printed when a video is transcoded, so a re-run
-that skips an up-to-date file stays quiet — the file is still too large.
+that skips an up-to-date file stays quiet, but the file is still too large.
+
+To make every video fit, give photogen a cap. For Cloudflare Pages:
+
+```bash
+ddphotos photogen --max-video-mb 25
+```
+
+A clip that comes out over the cap is encoded again at a lower bitrate, and at a smaller
+size when it is long enough to need one. Clips under the cap are unchanged. Roughly how
+long a clip can be at each size under a 25 MB cap:
+
+| Long edge | Up to about |
+|-----------|-------------|
+| 1280      | 2 minutes   |
+| 960       | 3.5 minutes |
+| 720       | 6 minutes   |
+| 480       | 15 minutes  |
+
+A clip longer than that fails the run, naming the clip, since the deploy would reject it
+anyway. Trim it, or raise or drop the cap. Adding, changing or removing the cap re-encodes
+only the clips it affects. Leave it off for targets with no limit.
 
 See [DEPLOYMENT-SERVERS.md](DEPLOYMENT-SERVERS.md).
 

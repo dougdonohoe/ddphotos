@@ -333,6 +333,41 @@ func TestResizePhotos_VideoRedoneWhenPosterMissing(t *testing.T) {
 	assert.FileExists(t, posters[0], "a missing poster must be regenerated")
 }
 
+// -max-video-mb decides what is up to date with the cache stamp and the file's size, so
+// adding a cap redoes only clips over it and changing or dropping one redoes only the clips
+// it capped. Each case would otherwise re-transcode a whole site's video, or none of it.
+func TestVideoUpToDate_MaxVideoMB(t *testing.T) {
+	requireVideoTools(t)
+
+	dir := t.TempDir()
+	photo := newTestVideo(t, "landscape.mov")
+	ap := newTestProcessor(t, []*Photo{photo})
+	ap.Config.MetaCache = NewMetaCache(filepath.Join(dir, MetaCacheFileName))
+	require.NoError(t, ap.ResizePhotos())
+	mp4, _ := videoOutputs(ap, "landscape.mov")
+	cache := ap.Config.MetaCache
+
+	ap.Config.MaxVideoMB = 1
+	assert.True(t, ap.videoUpToDate(mp4, photo), "a default encode under a new cap needs no redo")
+
+	// Swap in a file over the cap under the same stamp, as a long clip would have.
+	require.NoError(t, os.WriteFile(mp4, make([]byte, 1024*1024+1), 0o644))
+	assert.False(t, ap.videoUpToDate(mp4, photo), "a default encode over a new cap must be redone")
+
+	cache.RecordDerived(mp4, photo.AbsolutePath, VideoCapVariant(1))
+	assert.True(t, ap.videoUpToDate(mp4, photo), "capped under this cap is up to date")
+
+	ap.Config.MaxVideoMB = 2
+	assert.False(t, ap.videoUpToDate(mp4, photo), "a changed cap must redo a capped clip")
+
+	ap.Config.MaxVideoMB = 0
+	assert.False(t, ap.videoUpToDate(mp4, photo), "dropping the cap must redo a capped clip")
+
+	ap.Config.MaxVideoMB = 1
+	ap.Config.Force = true
+	assert.False(t, ap.videoUpToDate(mp4, photo), "-force redoes everything")
+}
+
 // The video counterpart of TestResizePhotos_ReplacedSourceIsRegenerated: both the MP4 and
 // the posters are named after the source, so both have to notice new bytes.
 func TestResizePhotos_VideoReplacedSourceIsRegenerated(t *testing.T) {

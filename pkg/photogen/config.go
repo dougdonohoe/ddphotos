@@ -46,6 +46,9 @@ type Config struct {
 	AllowCrawling bool
 	// NumWorkers is the number of concurrent resize workers (0 = auto-detect based on CPU count).
 	NumWorkers int
+	// MaxVideoMB caps each transcoded video at this many MiB, downscaling and lowering the
+	// bitrate of any clip over it (-max-video-mb). 0 means no cap.
+	MaxVideoMB int
 	// Warn collects warnings for re-display at the end of the run.
 	Warn *WarnCollector
 	// Encrypt holds encryption configuration. nil means no encryption.
@@ -336,6 +339,11 @@ func (c *Config) Summary() string {
 		}
 	}
 
+	videoDesc := "no size cap"
+	if c.MaxVideoMB > 0 {
+		videoDesc = fmt.Sprintf("capped at %d MB", c.MaxVideoMB)
+	}
+
 	lines := []string{
 		fmt.Sprintf("  output:   %s", c.SiteOutputPath()),
 		fmt.Sprintf("  resize:   %s", on(c.Resize)),
@@ -343,6 +351,7 @@ func (c *Config) Summary() string {
 		fmt.Sprintf("  force:    %s", on(c.Force)),
 		fmt.Sprintf("  clean:    %s", on(c.Clean)),
 		fmt.Sprintf("  workers:  %d", c.Workers()),
+		fmt.Sprintf("  video:    %s", videoDesc),
 		fmt.Sprintf("  cache:    %s", cacheDesc),
 		fmt.Sprintf("  site_url: %s", c.SiteURL),
 		fmt.Sprintf("  encrypt:  %s", encryptDesc),
