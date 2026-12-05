@@ -1,21 +1,68 @@
 # DD Photos
 
-> Beautiful and fast self-hosted photo galleries. No subscriptions, no lock-in, deploys in minutes.
+> Beautiful and fast self-hosted photo and video galleries. No subscriptions, no lock-in, deploys in minutes.
 
-DD Photos is a free, open-source tool for building self-hosted static photo galleries.
-Your photos stay on your own storage. No database required. Deploy with a single Docker command
-to Cloudflare Pages, Surge, or any static host.
+DD Photos is a free, open-source tool for building self-hosted static photo and video album sites.
+Your photos stay on your own storage. No database or server runtime required. Deploy with a single
+Docker command to Cloudflare Pages, Surge, or any static host.
+
+The easiest way to start is the DD Photos App, a free desktop app that edits the site config,
+builds the site and publishes it. The second-easiest is Docker, with no developer tooling required.
 
 ## Links
 
-- Homepage and Demo: https://ddphotos.donohoe.info
-- GitHub: https://github.com/dougdonohoe/ddphotos
+- [Homepage and Demo](https://ddphotos.donohoe.info): a live DD Photos site
+- [GitHub](https://github.com/dougdonohoe/ddphotos): source code, README and issues
+- [DD Photos App](https://github.com/dougdonohoe/ddphotos-app): desktop app, recommended for most users
+- [Video tutorial](https://www.youtube.com/watch?v=vCta2m40SDs): installing the app, publishing a site, and a tour of a site
+- [Docker Hub](https://hub.docker.com/r/dougdonohoe/ddphotos): the `dougdonohoe/ddphotos` image
 
 ## Key facts
 
 - License: open source (AGPL v3)
 - Pricing: free
-- Stack: Go + `libvips` (image processing/indexing), SvelteKit (gallery UI), Docker
-- Deployment targets: Cloudflare Pages (via Wrangler), Surge, S3, rsync/Apache, any static host
-- Input: local photo directories + albums.yaml config
+- Stack: Go + `libvips` (image processing/indexing), `ffmpeg` (video), SvelteKit (gallery UI), Docker
+- Deployment targets: Cloudflare Pages (via Wrangler), Surge, S3 + CloudFront, rsync/Apache, nginx, any static host
+- Input: local photo/video directories + `albums.yaml` config, or albums synced from Immich or PhotoPrism
 - Output: fully static site, no server runtime or database required
+
+## Features
+
+- Home page of album cards (cover, description, photo count, date range), optional hero banner
+- Justified photo grid per album with a full-screen lightbox, swipe and keyboard navigation, and slideshow
+- Videos (`.mov`, `.mp4`, `.m4v`) shown alongside photos and played in the lightbox
+- Optional captions per photo/video, and optional HTML descriptions per album
+- Optional password protection for individual albums or the whole site, decrypted in the browser
+- Readable album URLs, shareable photo permalinks, OpenGraph previews, dark/light theme
+- Restyling with a custom CSS file, no source changes needed
+- Photos resized to WebP, metadata (including GPS) stripped, wide-gamut colors converted to sRGB
+- Album sync from Immich or PhotoPrism, with captions merged in both directions
+
+## Docker quick start
+
+```bash
+mkdir ~/my-ddphotos
+docker run --rm -v ~/my-ddphotos:/ddphotos dougdonohoe/ddphotos init
+cd ~/my-ddphotos
+./ddphotos photogen   # resize photos, transcode videos, write index files
+./ddphotos run        # dev server at http://localhost:5173
+./ddphotos build      # build the static site
+./ddphotos export --cloudflare   # or --copy for Surge or any static host
+```
+
+`init` also writes an `AGENTS.md` that tells AI coding agents how to work in the new site directory.
+
+## Docs
+
+- [Docker Mode](https://github.com/dougdonohoe/ddphotos/blob/main/docs/DOCKER.md): commands, layout, deploys, upgrades
+- [Configuration](https://github.com/dougdonohoe/ddphotos/blob/main/docs/CONFIGURATION.md): `albums.yaml`, passwords, syncing from Immich or PhotoPrism
+- [Photogen](https://github.com/dougdonohoe/ddphotos/blob/main/docs/PHOTOGEN.md): captions, `photogen.txt`, video, recursive albums
+- [Custom CSS](https://github.com/dougdonohoe/ddphotos/blob/main/docs/CUSTOM-CSS.md): restyling a site
+- [Deployment](https://github.com/dougdonohoe/ddphotos/blob/main/docs/DEPLOY.md): rsync and S3 + CloudFront
+- [Web Server Configuration](https://github.com/dougdonohoe/ddphotos/blob/main/docs/DEPLOYMENT-SERVERS.md): Apache, nginx, CloudFront, Cloudflare Pages
+- [Environment Variables](https://github.com/dougdonohoe/ddphotos/blob/main/docs/ENV.md): deployment, album location, Immich/PhotoPrism
+
+## Optional
+
+- [Rebuilding a Site](https://github.com/dougdonohoe/ddphotos/blob/main/docs/SCRAPE.md): turn a deployed site back into a config directory
+- [Developer Setup](https://github.com/dougdonohoe/ddphotos/blob/main/docs/INSTALL.md): building DD Photos from source
