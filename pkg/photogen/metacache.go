@@ -13,13 +13,14 @@ import (
 
 // metaCacheVersion is the on-disk schema version. Bump it whenever the shape of
 // metaCacheEntry or PhotoMetadata changes, or what a read puts in it (3: DateTime is no
-// longer a date fallback); a mismatch discards the whole file.
+// longer a date fallback; 4: a video's date is local wall-clock time, see videoDateTaken);
+// a mismatch discards the whole file.
 //
 // One addition did not bump it: PhotoMetadata.ColorProfile. A bump also discards every
 // derived stamp and video entry, which would redo every cover and hero and re-run ffprobe
 // on every video. Instead, a photo entry without a ColorProfile is treated as a miss (see
 // Metadata), so only stills get one header read each. Prefer a bump for anything else.
-const metaCacheVersion = 3
+const metaCacheVersion = 4
 
 // MetaCacheFileName is the cache file written under {OutputRoot}/.build/.
 const MetaCacheFileName = "metadata-cache.json"

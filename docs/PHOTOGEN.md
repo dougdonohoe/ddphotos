@@ -307,8 +307,10 @@ the grid.
 ### Captions, ordering and covers
 
 Captions work exactly as for photos: name the clip in `photogen.txt`, with or without its
-extension. The date used for sorting comes from the container's `creation_time` tag rather
-than EXIF.
+extension. The date used for sorting is local time where the clip was shot, as for photos.
+It comes from the iPhone's `com.apple.quicktime.creationdate` tag, or failing that the
+container's `creation_time`, which is UTC: such a clip (from most Android phones and cameras)
+sorts off by its time zone's offset.
 
 A video **can** be an album cover (its poster is used for `cover.jpg`), but it **cannot**
 be the site hero image, which must be a still.

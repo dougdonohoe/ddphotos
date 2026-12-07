@@ -347,6 +347,62 @@ func TestParseVideoCreationTime(t *testing.T) {
 	}
 }
 
+func TestParseAppleCreationDate(t *testing.T) {
+	// ocean.mov in the sample site: shot at 10:02 in Spain, creation_time 08:02Z.
+	t.Run("keeps wall-clock time and drops the offset", func(t *testing.T) {
+		got := parseAppleCreationDate("2024-05-14T10:02:02+0200")
+		assert.Equal(t, "2024-05-14 10:02:02", got.Format("2006-01-02 15:04:05"))
+		assert.Equal(t, "UTC", got.Location().String())
+	})
+	t.Run("colon offset", func(t *testing.T) {
+		got := parseAppleCreationDate("2024-05-14T10:02:02-07:00")
+		assert.Equal(t, "2024-05-14 10:02:02", got.Format("2006-01-02 15:04:05"))
+	})
+	for _, s := range []string{"", "not a date", "2024-05-14 10:02:02"} {
+		t.Run("unparseable: "+s, func(t *testing.T) {
+			assert.True(t, parseAppleCreationDate(s).IsZero())
+		})
+	}
+}
+
+func TestVideoDateTaken(t *testing.T) {
+	t.Run("apple creationdate wins over creation_time", func(t *testing.T) {
+		got := videoDateTaken("2024-05-14T10:02:02+0200", "2024-05-14T08:02:02.000000Z")
+		assert.Equal(t, "2024-05-14 10:02:02", got.Format("2006-01-02 15:04:05"))
+	})
+	t.Run("falls back to creation_time", func(t *testing.T) {
+		got := videoDateTaken("", "2024-05-14T08:02:02.000000Z")
+		assert.Equal(t, "2024-05-14 08:02:02", got.Format("2006-01-02 15:04:05"))
+	})
+	t.Run("unparseable apple date falls back", func(t *testing.T) {
+		got := videoDateTaken("garbage", "2024-05-14T08:02:02.000000Z")
+		assert.Equal(t, "2024-05-14 08:02:02", got.Format("2006-01-02 15:04:05"))
+	})
+	t.Run("neither yields zero", func(t *testing.T) {
+		assert.True(t, videoDateTaken("", "").IsZero())
+	})
+}
+
+// TestReadVideoMetadataAppleCreationDate reads an iPhone-style clip end to end: ffprobe must
+// surface the QuickTime tag, and its local time must win over the UTC creation_time, or the
+// clip sorts hours away from the photos shot beside it.
+func TestReadVideoMetadataAppleCreationDate(t *testing.T) {
+	requireVideoTools(t)
+	tools, err := ensureVideoTools()
+	require.NoError(t, err)
+
+	src := filepath.Join(t.TempDir(), "iphone.mov")
+	require.NoError(t, runCommand(tools.ffmpeg, "-v", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5:duration=0.4",
+		"-c:v", "libx264", "-preset", "ultrafast",
+		"-metadata", "com.apple.quicktime.creationdate=2024-05-14T10:02:02+0200",
+		"-movflags", "use_metadata_tags", src))
+
+	meta, err := ReadVideoMetadata(src)
+	require.NoError(t, err)
+	assert.Equal(t, "2024-05-14 10:02:02", meta.DateTaken.Format("2006-01-02 15:04:05"))
+}
+
 func TestVideoOutputNaming(t *testing.T) {
 	// The unencrypted path swaps the extension whatever the source case. This is the call
 	// ResizePhotos actually makes; a video has no naming helper of its own.
