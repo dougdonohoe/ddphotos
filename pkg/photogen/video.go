@@ -297,7 +297,8 @@ type ffprobeOutput struct {
 	Format struct {
 		Duration string `json:"duration"`
 		Tags     struct {
-			CreationTime string `json:"creation_time"`
+			CreationTime      string `json:"creation_time"`
+			AppleCreationDate string `json:"com.apple.quicktime.creationdate"`
 		} `json:"tags"`
 	} `json:"format"`
 }
@@ -365,7 +366,7 @@ func ReadVideoMetadata(path string) (*PhotoMetadata, error) {
 		Width:       width,
 		Height:      height,
 		Orientation: deriveOrientation(width, height),
-		DateTaken:   parseVideoCreationTime(probe.Format.Tags.CreationTime),
+		DateTaken:   videoDateTaken(probe.Format.Tags.AppleCreationDate, probe.Format.Tags.CreationTime),
 		Duration:    parseDuration(probe.Format.Duration),
 	}, nil
 }
@@ -377,9 +378,39 @@ func isQuarterTurn(deg float64) bool {
 	return math.Abs(d-90) < 1
 }
 
-// parseVideoCreationTime parses the container creation_time tag. Unlike EXIF, which carries
-// no timezone and is assumed to be UTC in parseExifDateTime, this tag is RFC 3339 and
-// already carries its own zone, so it only needs normalizing. Returns the zero time when
+// videoDateTaken returns a video's capture time on the same clock as a photo's: the local
+// wall-clock time where it was shot, labeled UTC (see parseExifDateTime). Sorting compares
+// the two kinds directly, so a clip read on any other clock lands hours away from the
+// photos taken beside it.
+//
+// The iPhone's com.apple.quicktime.creationdate holds local time with its offset, so it
+// gives the wall clock exactly. Without it there is only the container's creation_time,
+// which is a true UTC instant with no offset to undo; that clip stays off by its zone's
+// offset (Android phones and most cameras write nothing else).
+func videoDateTaken(appleCreationDate, creationTime string) time.Time {
+	if t := parseAppleCreationDate(appleCreationDate); !t.IsZero() {
+		return t
+	}
+	return parseVideoCreationTime(creationTime)
+}
+
+// parseAppleCreationDate parses com.apple.quicktime.creationdate, e.g.
+// "2024-05-14T10:02:02+0200", and keeps its wall-clock fields, dropping the offset.
+// Returns the zero time when absent or unparseable.
+func parseAppleCreationDate(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{"2006-01-02T15:04:05-0700", time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+		}
+	}
+	return time.Time{}
+}
+
+// parseVideoCreationTime parses the container creation_time tag, an RFC 3339 UTC instant.
+// It is the fallback in videoDateTaken, and is not local time. Returns the zero time when
 // absent or unparseable, matching how readDateTaken treats a photo with no EXIF date.
 func parseVideoCreationTime(s string) time.Time {
 	if s == "" {

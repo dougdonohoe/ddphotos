@@ -14,7 +14,7 @@ export interface Photo {
 	width: number;
 	height: number;
 	orientation: string;
-	datetime: string; // ISO 8601 datetime (camera local time, normalized to UTC); empty string if no EXIF date
+	datetime: string; // ISO 8601 datetime: local wall-clock time where it was taken, labeled UTC (Z); empty string if undated
 	description?: string;
 	kind?: 'video'; // omitted for stills; for a video, src.grid/src.full are the poster frame
 	duration?: number; // seconds; videos only

@@ -61,7 +61,7 @@ type PhotoIndex struct {
 	Width       int           `json:"width"`
 	Height      int           `json:"height"`
 	Orientation string        `json:"orientation"`
-	DateTime    string        `json:"datetime"`              // ISO 8601 datetime (camera local time, normalized to UTC)
+	DateTime    string        `json:"datetime"`              // ISO 8601 datetime: local wall-clock time where taken, labeled UTC
 	Description string        `json:"description,omitempty"` // from photogen.txt
 	Kind        string        `json:"kind,omitempty"`        // "video"; omitted entirely for stills
 	Duration    float64       `json:"duration,omitempty"`    // seconds; video only
