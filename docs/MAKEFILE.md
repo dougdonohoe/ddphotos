@@ -12,6 +12,7 @@ as defined in `config/defaults.env`.
 | `help`                        | Show all available make targets (default when running `make`)                                                                 |
 | `build`                       | Compile all Go binaries                                                                                                       |
 | `test`                        | Run Go unit tests (with the race detector; `RACE=` to disable, as CI does on PRs)                                             |
+| `test-cover`                  | Run Go unit tests with coverage (needs a full Go install, not a downloaded toolchain)                                         |
 | `mod-tidy`                    | Run `go mod tidy` to clean up imports                                                                                         |
 | `go-upgrade`                  | Upgrade Go dependencies to their latest minor/patch versions, then run `go mod tidy`                                          |
 | `clean-cache`                 | Run `go clean -cache` (useful after a vips library upgrade)                                                                   |
@@ -68,6 +69,7 @@ as defined in `config/defaults.env`.
 | `docker-build`                | Build the `ddphotos` Docker image locally (single-arch)                                                                       |
 | `docker-push`                 | Build multi-arch image and push to Docker Hub (`bin/docker-push.sh`)                                                          |
 | `docker-test`                 | Build the `ddphotos` image and run end-to-end Docker workflow tests (`bin/docker-test.sh`)                                    |
+| `docker-env-test`             | Check that `ddphotos` passes credentials to Docker by name, never by value (`bin/test-docker-env.sh`, no image needed)        |
 | `ddphotos-install-dev`        | Install `ddphotos` script from local dev image into `~/.local/bin` and `~/.config/ddphotos/bin` (DD Photos App)               |
 | `ddphotos-install-prod`       | Install `ddphotos` script from `dougdonohoe/ddphotos:latest` into `~/.local/bin` and `~/.config/ddphotos/bin` (DD Photos App) |
 | `ddphotos-patch`              | Copy `docker/ddphotos` to `~/.local/bin`, preserving the `IMAGE=` line from the installed one                                 |
