@@ -32,4 +32,11 @@ if [[ "${1:-}" == "pages" && "${2:-}" == "deploy" ]]; then
     fi
 fi
 
-exec npx --yes wrangler "$@"
+# On a terminal, wrangler's banner recommends switching to Cloudflare's newer `cf` CLI. That does
+# not apply here: `cf` refuses to deploy to Pages ("Legacy Pages is not supported"). This hides
+# the whole banner, including wrangler's version line.
+export WRANGLER_HIDE_BANNER=true
+
+# Pinned to a major so a new one can't drop the Pages commands or reword the output that
+# ddphotos-app parses (WranglerRunner.java).
+exec npx --yes wrangler@4 "$@"
