@@ -3,7 +3,7 @@ module github.com/dougdonohoe/ddphotos
 go 1.27.5
 
 require (
-	github.com/davidbyttow/govips/v2 v2.20.0
+	github.com/davidbyttow/govips/v2 v2.21.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.62.0
 	gopkg.in/yaml.v3 v3.0.1
